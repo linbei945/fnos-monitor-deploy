@@ -1,0 +1,11 @@
+{
+  "schedules": [
+    {
+      "name": "fnos-device-health-check",
+      "cron": "*/5 * * * *",
+      "path": "/api/cron/check",
+      "method": "POST",
+      "timezone": "Asia/Shanghai"
+    }
+  ]
+}

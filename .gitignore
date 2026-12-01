@@ -1,0 +1,16 @@
+# 本地部署包与临时验证目录
+fnos-monitor-deploy.zip
+.deploy-verify/
+
+# 依赖与日志
+node_modules/
+*.log
+
+# 系统/编辑器文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# WorkBuddy 本地项目数据
+.workbuddy/

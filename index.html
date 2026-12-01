@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>飞牛主机监测 · 管理后台</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <!-- 登录遮罩 -->
+  <div id="login-overlay" class="overlay">
+    <div class="login-card">
+      <div class="login-icon">🛡️</div>
+      <h1>飞牛主机监测</h1>
+      <p class="subtitle">EdgeOne 云端监测 · 管理后台</p>
+      <label for="token-input">管理令牌 (ADMIN_TOKEN)</label>
+      <input type="password" id="token-input" placeholder="请输入管理令牌" autocomplete="current-password">
+      <button id="login-btn" class="btn btn-primary btn-block">进入控制台</button>
+      <p class="hint">令牌由部署时设置的环境变量 ADMIN_TOKEN 决定，不会保存在服务器上。</p>
+    </div>
+  </div>
+
+  <!-- 主应用 -->
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-icon">🛡️</span>
+        <span>飞牛主机监测</span>
+      </div>
+      <nav class="nav">
+        <button class="nav-item active" data-page="overview">📊 概览</button>
+        <button class="nav-item" data-page="devices">🖥️ 设备管理</button>
+        <button class="nav-item" data-page="channels">📢 推送渠道</button>
+        <button class="nav-item" data-page="settings">⚙️ 系统设置</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="watchdog-badge" class="watchdog">看门狗：检查中…</div>
+        <button id="logout-btn" class="btn btn-ghost btn-block">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="page-title">概览</h1>
+          <p id="page-desc" class="page-desc">监测状态与最近探测记录</p>
+        </div>
+        <div class="topbar-actions">
+          <span id="mode-badge" class="badge badge-warning">观察模式</span>
+          <button id="refresh-btn" class="btn btn-secondary">🔄 刷新</button>
+        </div>
+      </header>
+
+      <!-- 概览 -->
+      <section id="page-overview" class="page">
+        <div id="alert-banner" class="alert-banner hidden"></div>
+        <div class="stats-grid">
+          <div class="stat-card"><div class="stat-label">设备总数</div><div id="stat-devices" class="stat-value">-</div></div>
+          <div class="stat-card"><div class="stat-label">当前离线</div><div id="stat-offline" class="stat-value">-</div></div>
+          <div class="stat-card"><div class="stat-label">告警中</div><div id="stat-alerting" class="stat-value">-</div></div>
+          <div class="stat-card"><div class="stat-label">运行模式</div><div id="stat-mode" class="stat-value">-</div></div>
+        </div>
+        <h2 class="section-title">设备状态</h2>
+        <div id="device-cards" class="device-cards"></div>
+        <h2 class="section-title">最近探测日志</h2>
+        <div class="card">
+          <div class="form-row">
+            <label for="log-device">设备</label>
+            <select id="log-device"></select>
+            <button id="load-logs-btn" class="btn btn-secondary btn-sm">加载日志</button>
+          </div>
+          <div id="log-list" class="log-list"><p class="empty">选择设备并点击「加载日志」</p></div>
+        </div>
+      </section>
+
+      <!-- 设备管理 -->
+      <section id="page-devices" class="page hidden">
+        <div class="page-header">
+          <p class="page-desc">添加、编辑探测设备与探针规则。修改为实时生效（KV 最终一致，最长 60 秒）。</p>
+          <button id="add-device-btn" class="btn btn-primary">+ 添加设备</button>
+        </div>
+        <div id="device-list" class="item-list"></div>
+      </section>
+
+      <!-- 推送渠道 -->
+      <section id="page-channels" class="page hidden">
+        <div class="page-header">
+          <p class="page-desc">配置通知渠道。按设备在「绑定渠道」中的顺序发送，主渠道失败自动降级。密钥通过环境变量配置。</p>
+          <button id="add-channel-btn" class="btn btn-primary">+ 添加渠道</button>
+        </div>
+        <div id="channel-list" class="item-list"></div>
+      </section>
+
+      <!-- 系统设置 -->
+      <section id="page-settings" class="page hidden">
+        <div class="card">
+          <h2 class="section-title">运行模式</h2>
+          <p class="page-desc">观察模式只记录日志不推送，用于上线前标定；确认无误后切换到告警模式。</p>
+          <div class="mode-switch">
+            <button id="mode-observe" class="mode-btn active">🔍 观察模式</button>
+            <button id="mode-alert" class="mode-btn">🚨 告警模式</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2 class="section-title">告警参数</h2>
+          <div class="form-grid">
+            <div class="form-group"><label>失败告警阈值（分钟）</label><input type="number" id="set-alertDelayMin" min="1" max="120"><small>连续失败超过该时长才告警</small></div>
+            <div class="form-group"><label>故障重发间隔（分钟）</label><input type="number" id="set-repeatMin" min="5" max="1440"><small>持续故障每隔多久重发一次</small></div>
+            <div class="form-group"><label>恢复确认延迟（分钟）</label><input type="number" id="set-recoverConfirmMin" min="0" max="120"><small>0 表示首次探测成功即恢复</small></div>
+          </div>
+          <button id="save-settings-btn" class="btn btn-primary">保存参数</button>
+        </div>
+        <div class="card danger-zone">
+          <h2 class="section-title">测试推送</h2>
+          <p class="page-desc">向指定设备绑定的渠道发送一条测试消息，用于验证推送链路。</p>
+          <div class="form-row">
+            <select id="test-device"></select>
+            <button id="test-notify-btn" class="btn btn-secondary">发送测试消息</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 模态框 -->
+  <div id="modal-overlay" class="overlay hidden">
+    <div id="modal-card" class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-title">编辑</h2>
+        <button id="modal-close" class="btn-icon">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div class="modal-footer">
+        <button id="modal-cancel" class="btn btn-secondary">取消</button>
+        <button id="modal-save" class="btn btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

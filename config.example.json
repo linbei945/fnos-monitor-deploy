@@ -1,0 +1,68 @@
+{
+  "_说明": "这是配置结构参考文件。实际配置由系统首次运行时自动写入 KV，通过管理 API 修改。密钥一律放环境变量，不要写进此文件。",
+  "version": 1,
+  "settings": {
+    "intervalSec": 300,
+    "alertDelayMin": 10,
+    "repeatMin": 60,
+    "recoverConfirmMin": 0,
+    "observeMode": true
+  },
+  "devices": [
+    {
+      "id": "linbei945",
+      "name": "客厅飞牛主机",
+      "enabled": true,
+      "probes": [
+        {
+          "id": "platform",
+          "name": "飞牛云服务",
+          "level": "L1",
+          "url": "https://fnos.net/linbei945",
+          "expect": { "status": [200], "bodyHasAny": ["FN Connect", "fnOS", "飞牛"] }
+        },
+        {
+          "id": "web",
+          "name": "设备 Web 入口",
+          "level": "L2",
+          "url": "https://linbei945.fnos.net/",
+          "expect": { "status": [200], "bodyHasAny": ["fnOS", "飞牛"] }
+        },
+        {
+          "id": "music_api",
+          "name": "影视后端服务",
+          "level": "L3",
+          "url": "https://linbei945.fnos.net/music/api/v1/sys/config",
+          "expect": {
+            "status": [200],
+            "jsonEquals": { "code": 0, "data.serverGUID": "e6bd1a993c9949b4b6d84472aa13b511" }
+          }
+        }
+      ],
+      "channels": ["wecom_main", "pushplus_backup"]
+    }
+  ],
+  "channels": {
+    "wecom_main": {
+      "type": "wecom_webhook",
+      "name": "企业微信群机器人（主）",
+      "enabled": true,
+      "valueEnv": "WECOM_WEBHOOK_URL"
+    },
+    "pushplus_backup": {
+      "type": "pushplus",
+      "name": "PushPlus（备用）",
+      "enabled": true,
+      "valueEnv": "PUSHPLUS_TOKEN"
+    },
+    "custom_example": {
+      "type": "custom_webhook",
+      "name": "自定义 Webhook（示例，可删）",
+      "enabled": true,
+      "valueEnv": "CUSTOM_WEBHOOK_TOKEN",
+      "url": "https://example.com/your-webhook",
+      "method": "POST",
+      "bodyTemplate": "{\"title\":\"{{title}}\",\"content\":\"{{content}}\"}"
+    }
+  }
+}

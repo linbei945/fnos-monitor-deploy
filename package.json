@@ -1,0 +1,10 @@
+{
+  "name": "fnos-edge-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "飞牛 fnOS 主机在线监测（EdgeOne Makers Edge Functions + KV，无心跳，多设备，多渠道）",
+  "scripts": {
+    "test": "node test/local-test.mjs"
+  }
+}
