@@ -8,6 +8,7 @@
 
   const state = {
     token: localStorage.getItem(TOKEN_KEY) || '',
+    initialized: false,
     config: null,
     status: null,
     page: 'overview',
@@ -62,22 +63,68 @@
     return json;
   }
 
-  // ---- 登录 ----
-  async function login() {
-    const token = $('token-input').value.trim();
-    if (!token) return toast('请输入管理令牌', 'error');
-    state.token = token;
+  // ---- 登录 / 初始化 / 改密 ----
+  async function initAuth() {
     try {
-      const res = await api('get');
-      state.config = res.config;
-      localStorage.setItem(TOKEN_KEY, token);
-      $('login-overlay').classList.add('hidden');
-      $('app').classList.remove('hidden');
-      await refreshAll();
+      const res = await api('authStatus');
+      state.initialized = !!res.initialized;
+      $('setup-fields').classList.toggle('hidden', state.initialized);
+      $('login-fields').classList.toggle('hidden', !state.initialized);
+      $('login-btn').textContent = state.initialized ? '进入控制台' : '设置密码并进入';
+      $('login-hint').textContent = state.initialized
+        ? '管理密码以哈希形式保存在服务器 KV 中，可在「系统设置」里修改。'
+        : '首次打开请设置管理密码（至少 8 位），以后可在后台修改。';
+    } catch (e) {
+      toast('认证状态获取失败：' + e.message, 'error');
+    }
+  }
+
+  async function enterConsole(token) {
+    state.token = token;
+    localStorage.setItem(TOKEN_KEY, token);
+    $('login-overlay').classList.add('hidden');
+    $('app').classList.remove('hidden');
+    await refreshAll();
+  }
+
+  async function login() {
+    try {
+      let token;
+      if (!state.initialized) {
+        const p = $('setup-password').value.trim();
+        const p2 = $('setup-password2').value.trim();
+        if (p.length < 8) return toast('密码至少 8 位', 'error');
+        if (p !== p2) return toast('两次输入的密码不一致', 'error');
+        token = (await api('setup', { password: p })).token;
+        state.initialized = true;
+      } else {
+        const p = $('token-input').value.trim();
+        if (!p) return toast('请输入管理密码', 'error');
+        token = (await api('login', { password: p })).token;
+      }
+      if (!token) throw new Error('服务器未返回会话令牌，请确认已配置 SECRET_MASTER_KEY');
+      await enterConsole(token);
       toast('登录成功', 'success');
     } catch (e) {
-      state.token = '';
       toast('登录失败：' + e.message, 'error');
+    }
+  }
+
+  async function changePassword() {
+    const oldP = $('pwd-old').value.trim();
+    const newP = $('pwd-new').value.trim();
+    const newP2 = $('pwd-new2').value.trim();
+    if (!oldP) return toast('请输入原密码', 'error');
+    if (newP.length < 8) return toast('新密码至少 8 位', 'error');
+    if (newP !== newP2) return toast('两次输入的新密码不一致', 'error');
+    try {
+      const res = await api('changePassword', { oldPassword: oldP, newPassword: newP });
+      if (!res.token) throw new Error('服务器未返回新的会话令牌');
+      ['pwd-old', 'pwd-new', 'pwd-new2'].forEach((id) => { $(id).value = ''; });
+      await enterConsole(res.token);
+      toast('密码已修改', 'success');
+    } catch (e) {
+      toast('修改失败：' + e.message, 'error');
     }
   }
 
@@ -88,7 +135,8 @@
     state.status = null;
     $('app').classList.add('hidden');
     $('login-overlay').classList.remove('hidden');
-    $('token-input').value = '';
+    ['token-input', 'setup-password', 'setup-password2'].forEach((id) => { $(id).value = ''; });
+    initAuth();
   }
 
   // ---- 数据刷新 ----
@@ -495,7 +543,10 @@
           ]),
         ]),
         el('div', { class: 'item-details' }, [
-          el('div', {}, [el('span', { class: 'detail-label', text: '密钥环境变量：' }), el('span', { class: 'tag', text: ch.valueEnv || '-' })]),
+          el('div', {}, [
+            el('span', { class: 'detail-label', text: '密钥来源：' }),
+            el('span', { class: 'tag', text: ch.hasValue ? '后台保存（加密，不回显）' : (ch.valueEnv ? `环境变量 ${ch.valueEnv}` : '未配置') }),
+          ]),
           ch.type === 'custom_webhook' ? el('div', {}, [el('span', { class: 'detail-label', text: 'URL：' }), el('span', { class: 'tag', text: ch.url || '-' })]) : el('span', {}),
         ]),
       ]));
@@ -527,9 +578,14 @@
         ]),
       ]),
       el('div', { class: 'form-group' }, [
-        el('label', { html: '密钥环境变量名 <span class="required">*</span>' }),
+        el('label', { text: '密钥环境变量名（可选）' }),
         el('input', { type: 'text', id: 'c-valueEnv', value: form.valueEnv || '', placeholder: '例如 WECOM_WEBHOOK_URL' }),
-        el('small', { text: '该环境变量存放 webhook URL 或 token' }),
+        el('small', { text: '若已在下方直接填写密钥，可留空' }),
+      ]),
+      el('div', { class: 'form-group' }, [
+        el('label', { text: '或直接填写密钥值（推荐）' }),
+        el('input', { type: 'password', id: 'c-value', placeholder: isEdit ? '留空表示不修改' : 'Webhook URL 或 token' }),
+        el('small', { text: '保存后加密存入 KV，不再回显；留空保留原密钥' }),
       ]),
     ]));
     body.appendChild(el('div', { class: 'form-group' }, [
@@ -559,13 +615,15 @@
     });
 
     state.modal = {
-      type: 'channel', isEdit, originalId: id,
+      type: 'channel', isEdit, originalId: id, original: ch,
       collect: () => {
         const type = $('c-type').value;
         const channel = {
           type, name: $('c-name').value.trim(), enabled: $('c-enabled').value === 'true',
           valueEnv: $('c-valueEnv').value.trim(),
         };
+        const secretValue = $('c-value').value.trim();
+        if (secretValue) channel.value = secretValue;
         if (type === 'custom_webhook') {
           channel.url = $('c-url').value.trim();
           channel.method = $('c-method').value.trim() || 'POST';
@@ -582,7 +640,10 @@
       const { id, channel } = state.modal.collect();
       if (!/^[A-Za-z0-9_]+$/.test(id)) throw new Error('渠道 ID 只能包含字母、数字、下划线');
       if (!channel.name) throw new Error('渠道名称必填');
-      if (!/^[A-Za-z0-9_]+$/.test(channel.valueEnv)) throw new Error('环境变量名只能包含字母、数字、下划线');
+      if (channel.valueEnv && !/^[A-Za-z0-9_]+$/.test(channel.valueEnv)) throw new Error('环境变量名只能包含字母、数字、下划线');
+      if (!channel.valueEnv && !channel.value && !(state.modal.original && state.modal.original.hasValue)) {
+        throw new Error('请填写密钥值，或填写密钥环境变量名');
+      }
       if (channel.type === 'custom_webhook' && !/^https?:\/\//i.test(channel.url)) throw new Error('自定义 Webhook 的 URL 必须以 http(s):// 开头');
       if (channel.bodyTemplate) JSON.parse(channel.bodyTemplate); // 校验 JSON 合法性
       await api(state.modal.isEdit ? 'updateChannel' : 'addChannel', { id, channel });
@@ -692,6 +753,8 @@
   // ---- 事件绑定 ----
   $('login-btn').addEventListener('click', login);
   $('token-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+  $('setup-password2').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+  $('change-password-btn').addEventListener('click', changePassword);
   $('logout-btn').addEventListener('click', logout);
   $('refresh-btn').addEventListener('click', refreshAll);
   document.querySelectorAll('.nav-item').forEach((b) => b.addEventListener('click', () => switchPage(b.dataset.page)));
@@ -711,16 +774,13 @@
     else if (state.modal.type === 'channel') saveChannel();
   });
 
-  // 自动登录
+  // 启动：先判断是否需要初始化密码，再尝试用本地会话自动登录
+  initAuth();
   if (state.token) {
-    api('get').then((res) => {
-      state.config = res.config;
-      $('login-overlay').classList.add('hidden');
-      $('app').classList.remove('hidden');
-      refreshAll();
-    }).catch(() => {
+    api('get').then(() => enterConsole(state.token)).catch(() => {
       localStorage.removeItem(TOKEN_KEY);
       state.token = '';
+      initAuth();
     });
   }
 })();

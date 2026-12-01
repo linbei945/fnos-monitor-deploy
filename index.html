@@ -13,10 +13,18 @@
       <div class="login-icon">🛡️</div>
       <h1>飞牛主机监测</h1>
       <p class="subtitle">EdgeOne 云端监测 · 管理后台</p>
-      <label for="token-input">管理令牌 (ADMIN_TOKEN)</label>
-      <input type="password" id="token-input" placeholder="请输入管理令牌" autocomplete="current-password">
+      <div id="setup-fields" class="hidden">
+        <label for="setup-password">设置管理密码（至少 8 位）</label>
+        <input type="password" id="setup-password" placeholder="请输入新密码" autocomplete="new-password">
+        <label for="setup-password2">确认密码</label>
+        <input type="password" id="setup-password2" placeholder="再次输入新密码" autocomplete="new-password">
+      </div>
+      <div id="login-fields" class="hidden">
+        <label for="token-input">管理密码</label>
+        <input type="password" id="token-input" placeholder="请输入管理密码" autocomplete="current-password">
+      </div>
       <button id="login-btn" class="btn btn-primary btn-block">进入控制台</button>
-      <p class="hint">令牌由部署时设置的环境变量 ADMIN_TOKEN 决定，不会保存在服务器上。</p>
+      <p id="login-hint" class="hint">首次打开请设置管理密码，密码以哈希形式保存在服务器 KV 中，之后可在后台修改。</p>
     </div>
   </div>
 
@@ -109,6 +117,16 @@
             <div class="form-group"><label>恢复确认延迟（分钟）</label><input type="number" id="set-recoverConfirmMin" min="0" max="120"><small>0 表示首次探测成功即恢复</small></div>
           </div>
           <button id="save-settings-btn" class="btn btn-primary">保存参数</button>
+        </div>
+        <div class="card">
+          <h2 class="section-title">修改管理密码</h2>
+          <p class="page-desc">密码以 PBKDF2 哈希保存在 KV 中，修改后旧登录会话立即失效。</p>
+          <div class="form-grid">
+            <div class="form-group"><label>原密码</label><input type="password" id="pwd-old" autocomplete="current-password"></div>
+            <div class="form-group"><label>新密码（至少 8 位）</label><input type="password" id="pwd-new" autocomplete="new-password"></div>
+            <div class="form-group"><label>确认新密码</label><input type="password" id="pwd-new2" autocomplete="new-password"></div>
+          </div>
+          <button id="change-password-btn" class="btn btn-primary">修改密码</button>
         </div>
         <div class="card danger-zone">
           <h2 class="section-title">测试推送</h2>

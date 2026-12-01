@@ -125,10 +125,15 @@ export function validateChannel(channel) {
     '渠道 type 必须是 wecom_webhook / pushplus / custom_webhook'
   );
   assert(channel.name && typeof channel.name === 'string', '渠道 name 必填');
+  const hasEnv = !!channel.valueEnv;
+  const hasValue = channel.value !== undefined && channel.value !== null && channel.value !== '';
   assert(
-    channel.valueEnv && /^[A-Za-z0-9_]+$/.test(channel.valueEnv),
-    '渠道 valueEnv 必填（存放 webhook URL 或 token 的环境变量名）'
+    hasEnv || hasValue || channel.hasValue === true,
+    '渠道必须填写密钥值，或填写存放密钥的环境变量名 valueEnv'
   );
+  if (hasEnv) {
+    assert(/^[A-Za-z0-9_]+$/.test(channel.valueEnv), 'valueEnv 只能包含字母、数字、下划线');
+  }
   if (channel.type === 'custom_webhook') {
     assert(/^https?:\/\//i.test(channel.url || ''), 'custom_webhook 需要 url');
   }

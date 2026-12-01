@@ -4,11 +4,11 @@
 import { getKv, safeKey, getJson } from '../../lib/kv.js';
 import { ensureConfig } from '../../lib/config.js';
 import { readState, stateKey } from '../../lib/state.js';
-import { checkAdmin, json, fail, ok } from '../../lib/response.js';
+import { json, fail, ok } from '../../lib/response.js';
+import { requireAdmin } from '../../lib/auth.js';
 
 export async function onRequestGet(context) {
   const { request, env } = context;
-  if (!checkAdmin(request, env)) return fail('未授权：ADMIN_TOKEN 不匹配', 401);
 
   let kv;
   try {
@@ -16,6 +16,8 @@ export async function onRequestGet(context) {
   } catch (err) {
     return fail(String(err.message || err), 500);
   }
+
+  if (!(await requireAdmin(request, env, kv))) return fail('未授权：请先登录', 401);
 
   const cfg = await ensureConfig(kv);
   const url = new URL(request.url);

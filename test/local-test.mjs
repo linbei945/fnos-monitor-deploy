@@ -82,6 +82,8 @@ const stateMod = await import('../edge-functions/lib/state.js');
 const probeMod = await import('../edge-functions/lib/probe.js');
 const notifyMod = await import('../edge-functions/lib/notify.js');
 const checkMod = await import('../edge-functions/api/cron/check.js');
+const adminMod = await import('../edge-functions/api/admin/config.js');
+const cryptoMod = await import('../edge-functions/lib/crypto.js');
 
 let passed = 0;
 function t(name, fn) { fn(); passed++; console.log('  ✓ ' + name); }
@@ -242,6 +244,44 @@ await ta('告警模式：持续故障触发推送', async () => {
 await ta('看门狗时间戳已写入', async () => {
   const lastRun = Number(await kv.get('sys_last_run'));
   assert.ok(lastRun > 0 && Date.now() - lastRun < 60000);
+});
+
+console.log('\n[6] 后台密码与渠道密钥加密');
+const kvAuth = new MockKV();
+globalThis.auth_kv = kvAuth;
+const envAuth = { SECRET_MASTER_KEY: 'unit-test-master-key-123', KV_BINDING: 'auth_kv' };
+const adminReq = (action, body, token) => new Request(`https://test.local/api/admin/config?action=${action}`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', ...(token ? { 'x-admin-token': token } : {}) },
+  body: JSON.stringify(body || {}),
+});
+await ta('首次设置密码、登录并修改密码', async () => {
+  const s0 = await adminMod.onRequest({ request: adminReq('authStatus'), env: envAuth });
+  assert.equal((await s0.json()).initialized, false);
+  const s1 = await adminMod.onRequest({ request: adminReq('setup', { password: 'StrongPass123' }), env: envAuth });
+  const token = (await s1.json()).token;
+  assert.ok(token);
+  const s2 = await adminMod.onRequest({ request: adminReq('login', { password: 'StrongPass123' }), env: envAuth });
+  assert.ok((await s2.json()).token);
+  const s3 = await adminMod.onRequest({ request: adminReq('changePassword', { oldPassword: 'StrongPass123', newPassword: 'NewStrongPass456' }, token), env: envAuth });
+  assert.ok((await s3.json()).token);
+  const s4 = await adminMod.onRequest({ request: adminReq('login', { password: 'StrongPass123' }), env: envAuth });
+  assert.equal(s4.status, 400);
+});
+await ta('渠道密钥加密存储且配置返回时脱敏', async () => {
+  const token = (await (await adminMod.onRequest({ request: adminReq('login', { password: 'NewStrongPass456' }), env: envAuth })).json()).token;
+  const secret = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=super-secret';
+  const add = await adminMod.onRequest({ request: adminReq('addChannel', {
+    id: 'encrypted_ch', channel: { type: 'wecom_webhook', name: '加密测试', value: secret },
+  }, token), env: envAuth });
+  assert.equal(add.status, 200);
+  const cfg = await configMod.loadConfig(kvAuth);
+  assert.notEqual(cfg.channels.encrypted_ch.value, secret);
+  assert.equal(await cryptoMod.decryptSecret(cfg.channels.encrypted_ch.value, envAuth), secret);
+  const get = await adminMod.onRequest({ request: adminReq('get', {}, token), env: envAuth });
+  const returned = (await get.json()).config;
+  assert.equal(returned.channels.encrypted_ch.value, undefined);
+  assert.equal(returned.channels.encrypted_ch.hasValue, true);
 });
 
 console.log(`\n全部通过：${passed} 项测试 ✅\n`);

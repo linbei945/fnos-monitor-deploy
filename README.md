@@ -34,12 +34,10 @@
 
 | 变量名 | 说明 | 示例 |
 |---|---|---|
-| `ADMIN_TOKEN` | 管理 API 鉴权令牌，自己生成一个长随机串 | `a1b2c3d4e5f6...` |
-| `WECOM_WEBHOOK_URL` | 企业微信群机器人 Webhook 完整地址 | `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx` |
-| `PUSHPLUS_TOKEN` | PushPlus 的 token（备用渠道） | `xxxxxxxx` |
+| `SECRET_MASTER_KEY` | 主密钥：加密渠道密钥 + 签发后台会话令牌。必须配置，生成一个长随机串 | `openssl rand -hex 32` |
 | `KV_BINDING` | （可选）KV 变量名，默认 `monitor_kv` | `monitor_kv` |
 
-> 密钥只放环境变量，不要写进代码或提交到 Git。
+> 管理密码在**首次打开后台时设置**，保存在 KV 中（PBKDF2 哈希），无需 `ADMIN_TOKEN`。企业微信 / PushPlus 等渠道密钥在后台「推送渠道」里直接填写，保存时 AES-GCM 加密后写入 KV，接口返回时脱敏、不回显。旧版 `ADMIN_TOKEN` 仍兼容，但不推荐使用。
 
 ### 3. 部署项目
 
@@ -49,14 +47,14 @@
 
 ## 二、可视化管理后台
 
-部署后直接访问项目根路径（例如 `https://你的域名/`）即可打开可视化管理后台。首次进入需输入管理令牌（即环境变量 `ADMIN_TOKEN`），验证通过后会记住在浏览器本地，无需重复输入。
+部署后直接访问项目根路径（例如 `https://你的域名/`）即可打开可视化管理后台。**首次打开会要求设置管理密码**（至少 8 位），密码以 PBKDF2 哈希保存在 KV 中；以后用该密码登录，会话令牌保存在浏览器本地，无需重复输入。可在「系统设置 → 修改管理密码」中随时改密，改密后旧会话立即失效。
 
 功能一览：
 
 - **概览**：设备总数/离线数/告警数统计、每台设备各探针的实时状态、看门狗健康度、按设备查看最近 10 条探测日志。
 - **设备管理**：可视化添加/编辑/删除设备，动态增减探针，图形化配置探针的期望状态码、正文关键词、JSON 字段断言；一键启用/禁用设备。
-- **推送渠道**：可视化添加/编辑/删除渠道（企微机器人 / PushPlus / 自定义 Webhook），配置主备顺序与密钥环境变量名；删除渠道时自动从所有设备解绑。
-- **系统设置**：一键切换观察/告警模式、修改告警参数、向指定设备发送测试推送（实时显示每个渠道的送达结果）。
+- **推送渠道**：可视化添加/编辑/删除渠道（企微机器人 / PushPlus / 自定义 Webhook），直接填写密钥（加密存入 KV，不回显）或改用环境变量名，配置主备顺序；删除渠道时自动从所有设备解绑。
+- **系统设置**：一键切换观察/告警模式、修改告警参数、修改管理密码、向指定设备发送测试推送（实时显示每个渠道的送达结果）。
 
 后台是纯静态页面（`index.html` + `assets/` 位于项目根目录），不依赖构建工具，所有操作通过调用上述管理 API 完成，与直接 curl 调用等价。部署采用 Git 导入，push 后自动重新部署；`fnos-monitor-deploy.zip` 仅作备份，不能用于正式部署（会忽略定时任务）。具体见《部署操作手册.md》。
 
@@ -64,7 +62,8 @@
 
 1. 部署后等待 30 分钟，用状态接口查看探测日志：
    ```
-   curl -H "X-Admin-Token: 你的TOKEN" "https://你的域名/api/status"
+   # 先在浏览器登录后台，从 localStorage 的 fnos_monitor_admin_token 取出会话令牌
+   curl -H "X-Admin-Token: 你的会话令牌" "https://你的域名/api/status"
    ```
    确认三探针在设备正常时均为 `ok: true`。
 2. 故意关机或拔网线一次，观察日志中失败证据是否符合预期。
@@ -84,11 +83,15 @@
 
 ## 四、管理 API 参考
 
-所有请求需带 `X-Admin-Token: 你的ADMIN_TOKEN`（也可用 `?token=xxx`）。
+除 `authStatus` / `setup` / `login` 外，所有请求需带 `X-Admin-Token: 会话令牌`（浏览器登录后保存在 localStorage 的 `fnos_monitor_admin_token`；也可用 `?token=xxx`）。旧版 `ADMIN_TOKEN` 环境变量仍兼容。
 
 | action | 方法 | 说明 | 请求体示例 |
 |---|---|---|---|
-| `get` | GET | 查看当前完整配置 | — |
+| `authStatus` | POST | 查询是否已设置管理密码（无需鉴权） | — |
+| `setup` | POST | 首次设置管理密码（无需鉴权） | `{"password":"至少8位"}` |
+| `login` | POST | 密码登录，返回 token（无需鉴权） | `{"password":"..."}` |
+| `changePassword` | POST | 修改管理密码，返回新 token | `{"oldPassword":"...","newPassword":"..."}` |
+| `get` | GET | 查看当前完整配置（渠道密钥已脱敏） | — |
 | `addDevice` | POST | 添加/部分更新设备 | `{"device": {...}}` |
 | `updateDevice` | POST | 全量替换设备 | `{"device": {...}}` |
 | `deleteDevice` | POST | 删除设备 | `{"id":"linbei945"}` |
@@ -103,7 +106,7 @@
 
 ```bash
 BASE="https://你的域名/api/admin/config"
-TOKEN="你的ADMIN_TOKEN"
+TOKEN="你的会话令牌"
 
 # 查看配置
 curl -H "X-Admin-Token: $TOKEN" "$BASE?action=get"
@@ -164,7 +167,9 @@ edge-functions/
 │   ├── admin/config.js      # 配置管理 API
 │   └── status.js            # 状态查询 API
 └── lib/
-    ├── response.js          # 响应与鉴权
+    ├── response.js          # 响应工具
+    ├── crypto.js            # AES-GCM 加密与 HMAC 会话签名
+    ├── auth.js              # 后台密码、登录、改密与鉴权
     ├── kv.js                # KV 适配与幂等合并
     ├── config.js            # 配置模型与校验
     ├── probe.js             # 探测与断言
@@ -186,6 +191,6 @@ fnos-monitor-deploy.zip      # 本地上传备用包（不支持定时任务，�
 ## 八、已知限制
 
 - EdgeOne KV 最终一致（最长 60 秒），已通过幂等时间戳合并规避；多节点并发执行时极少概率重复推送一次，不影响判定准确性。
-- 免费版 Cloud Functions 地域固定广州，出口网络到国内服务（飞牛、企微、PushPlus）均可达。
+- Edge Functions 运行在边缘节点，部署时建议选择「含中国大陆」的加速区域，降低对国内飞牛服务与通知渠道的探测误报。
 - 企微机器人限制 20 条/分钟、markdown 4096 字节，代码已做截断到 3800 字节。
 - 若飞牛平台自身故障（L1 失败），本轮冻结判定、不告警，避免误报；但此时也无法确认设备真实状态。

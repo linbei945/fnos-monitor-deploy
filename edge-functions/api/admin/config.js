@@ -1,9 +1,11 @@
-// 配置管理 API：增删设备、增删渠道、切换观察模式、测试推送
-// 鉴权：请求头 X-Admin-Token 或 ?token=xxx，与环境变量 ADMIN_TOKEN 比对
+// 配置管理 API：认证、增删设备、增删渠道、切换模式、测试推送
+// 认证：优先后台设置的密码（KV 中 PBKDF2 哈希 + HMAC 会话令牌），兼容旧版 ADMIN_TOKEN 环境变量
 
 import { getKv } from '../../lib/kv.js';
 import { ensureConfig, saveConfig, upsertDevice, removeDevice, upsertChannel, removeChannel } from '../../lib/config.js';
-import { checkAdmin, json, ok, fail } from '../../lib/response.js';
+import { encryptSecret } from '../../lib/crypto.js';
+import { authStatus, setupPassword, login, changePassword, requireAdmin } from '../../lib/auth.js';
+import { json, ok, fail } from '../../lib/response.js';
 import { notifyDevice } from '../../lib/notify.js';
 
 async function readBody(request) {
@@ -14,9 +16,36 @@ async function readBody(request) {
   }
 }
 
+// 返回给后台的配置要脱敏：绝不回传渠道密钥（明文或密文）
+function sanitizeConfig(cfg) {
+  const copy = JSON.parse(JSON.stringify(cfg || {}));
+  if (copy.channels && typeof copy.channels === 'object') {
+    for (const ch of Object.values(copy.channels)) {
+      const hasValue = ch.value !== undefined && ch.value !== null && ch.value !== '';
+      delete ch.value;
+      ch.hasValue = hasValue;
+    }
+  }
+  return copy;
+}
+
+// 保存渠道时：新填的密钥先加密；留空则保留原有密钥
+async function prepareChannel(channel, existing, env) {
+  const next = { ...channel };
+  if (typeof next.value === 'string' && next.value.trim() === '') delete next.value;
+  if (!next.value && existing && existing.value) next.value = existing.value;
+  if (next.value) next.value = await encryptSecret(next.value, env);
+  return next;
+}
+
+const PUBLIC_ACTIONS = ['authStatus', 'setup', 'login'];
+
 export async function onRequest(context) {
   const { request, env } = context;
-  if (!checkAdmin(request, env)) return fail('未授权：ADMIN_TOKEN 不匹配', 401);
+  const url = new URL(request.url);
+  // Request body 只能读取一次，先读一次再取 action
+  const body = request.method !== 'GET' ? await readBody(request) : {};
+  const action = url.searchParams.get('action') || body.action;
 
   let kv;
   try {
@@ -25,16 +54,34 @@ export async function onRequest(context) {
     return fail(String(err.message || err), 500);
   }
 
-  const cfg = await ensureConfig(kv);
-  const url = new URL(request.url);
-  // Request body 只能读取一次，先读一次再取 action
-  const body = request.method !== 'GET' ? await readBody(request) : {};
-  const action = url.searchParams.get('action') || body.action;
-
   try {
+    if (!PUBLIC_ACTIONS.includes(action)) {
+      if (!(await requireAdmin(request, env, kv))) return fail('未授权：请先登录或输入正确的管理令牌', 401);
+    }
+
+    const cfg = await ensureConfig(kv);
+
     switch (action) {
+      case 'authStatus':
+        return ok(await authStatus(kv));
+
+      case 'setup': {
+        const res = await setupPassword(kv, body.password, env);
+        return ok(res);
+      }
+
+      case 'login': {
+        const res = await login(kv, body.password, env);
+        return ok(res);
+      }
+
+      case 'changePassword': {
+        const res = await changePassword(kv, body.oldPassword, body.newPassword, env);
+        return ok(res);
+      }
+
       case 'get':
-        return ok({ config: cfg });
+        return ok({ config: sanitizeConfig(cfg) });
 
       case 'addDevice': {
         upsertDevice(cfg, body.device, { replace: false });
@@ -56,13 +103,15 @@ export async function onRequest(context) {
       }
 
       case 'addChannel': {
-        upsertChannel(cfg, body.id, body.channel, { replace: false });
+        const channel = await prepareChannel(body.channel || {}, cfg.channels[body.id], env);
+        upsertChannel(cfg, body.id, channel, { replace: false });
         await saveConfig(kv, cfg);
         return ok({ message: '渠道已添加/更新', id: body.id });
       }
 
       case 'updateChannel': {
-        upsertChannel(cfg, body.id, body.channel, { replace: true });
+        const channel = await prepareChannel(body.channel || {}, cfg.channels[body.id], env);
+        upsertChannel(cfg, body.id, channel, { replace: true });
         await saveConfig(kv, cfg);
         return ok({ message: '渠道已全量更新', id: body.id });
       }
@@ -96,7 +145,7 @@ export async function onRequest(context) {
 
       default:
         return fail('未知 action', 400, {
-          actions: ['get', 'addDevice', 'updateDevice', 'deleteDevice', 'addChannel', 'updateChannel', 'deleteChannel', 'setMode', 'setSettings', 'testNotify'],
+          actions: ['authStatus', 'setup', 'login', 'changePassword', 'get', 'addDevice', 'updateDevice', 'deleteDevice', 'addChannel', 'updateChannel', 'deleteChannel', 'setMode', 'setSettings', 'testNotify'],
         });
     }
   } catch (err) {

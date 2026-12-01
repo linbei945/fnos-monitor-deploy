@@ -65,13 +65,17 @@ export function formatMessage(event, device, results, settings) {
 }
 
 // 获取渠道密钥（来自环境变量，避免写入 KV / 代码仓库）
-function channelValue(channel, env) {
-  return (env && env[channel.valueEnv]) || channel.value || '';
+import { decryptSecret } from './crypto.js';
+
+async function channelValue(channel, env) {
+  if (env && channel.valueEnv && env[channel.valueEnv]) return env[channel.valueEnv];
+  if (channel.value) return await decryptSecret(channel.value, env);
+  return '';
 }
 
 // 单个渠道发送
 async function sendOne(channel, env, payload) {
-  const value = channelValue(channel, env);
+  const value = await channelValue(channel, env);
   if (!value) return { ok: false, error: `环境变量 ${channel.valueEnv} 未配置` };
 
   try {
