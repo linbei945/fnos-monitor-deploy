@@ -1,0 +1,8 @@
+{
+  "name": "fnos-monitor-timer",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.js",
+  "description": "腾讯云 SCF 定时触发器：每 5 分钟调用 EdgeOne 探测接口",
+  "dependencies": {}
+}

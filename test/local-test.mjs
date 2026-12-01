@@ -94,6 +94,11 @@ const env = {
   WECOM_WEBHOOK_URL: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test',
   PUSHPLUS_TOKEN: 'test-pushplus-token',
 };
+// 定时入口的 mock request（checkCron 需要 request.headers / request.url）
+const cronReq = (token) => new Request('https://test.local/api/cron/check', {
+  method: 'POST',
+  headers: token ? { 'x-cron-token': token } : {},
+});
 
 let passed = 0;
 function t(name, fn) { fn(); passed++; console.log('  ✓ ' + name); }
@@ -251,7 +256,7 @@ await ta('观察模式：探测正常不推送', async () => {
   const cfg = await configMod.loadConfig(store);
   cfg.settings.observeMode = true;
   await configMod.saveConfig(store, cfg);
-  const resp = await checkMod.onRequestPost({ env });
+  const resp = await checkMod.onRequestPost({ env, request: cronReq() });
   const data = await resp.json();
   assert.equal(data.ok, true);
   assert.equal(data.mode, 'observe');
@@ -272,7 +277,7 @@ await ta('告警模式：持续故障触发推送', async () => {
 
   globalThis.__deviceDown = true;
   sentMessages.length = 0;
-  const resp = await checkMod.onRequestPost({ env });
+  const resp = await checkMod.onRequestPost({ env, request: cronReq() });
   const data = await resp.json();
   globalThis.__deviceDown = false;
 
@@ -284,6 +289,13 @@ await ta('告警模式：持续故障触发推送', async () => {
 await ta('看门狗时间戳已写入', async () => {
   const lastRun = Number(await blobMod.readText(store, 'sys_last_run'));
   assert.ok(lastRun > 0 && Date.now() - lastRun < 60000);
+});
+await ta('CRON_TOKEN 校验：错误 token 被拒绝、正确 token 放行', async () => {
+  const envCron = { ...env, CRON_TOKEN: 'secret-cron-token-xyz' };
+  const bad = await checkMod.onRequestPost({ env: envCron, request: cronReq('wrong-token') });
+  assert.equal(bad.status, 401);
+  const good = await checkMod.onRequestPost({ env: envCron, request: cronReq('secret-cron-token-xyz') });
+  assert.equal(good.status, 200);
 });
 
 console.log('\n[6] 后台密码与渠道密钥加密');

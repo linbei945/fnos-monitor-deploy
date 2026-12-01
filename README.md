@@ -4,10 +4,14 @@
 
 存储使用 Blob 的**强一致读取**，无需申请 KV、无需绑定命名空间——部署后首次请求会自动创建存储。
 
+> ⚠️ **定时触发由腾讯云 SCF 承担**：EdgeOne 免费版的 `schedules` 最小间隔是 1 天，无法每 5 分钟触发（会导致构建失败）。因此 `edgeone.json` 不含定时任务，改由腾讯云 SCF 每 5 分钟 POST `/api/cron/check`。详见 `scf-timer/部署说明.md`。
+
 ## 工作原理
 
 ```
-定时触发(5min) → L0 出口自检 → 逐设备探测(L1 平台 / L2 入口 / L3 影视后端)
+SCF 定时触发(5min) ──POST──> /api/cron/check
+                      ↓
+                 L0 出口自检 → 逐设备探测(L1 平台 / L2 入口 / L3 影视后端)
                       ↓ 平台降级则冻结判定
                 幂等时间戳状态机 → 观察模式记日志 / 告警模式推送
                       ↓ 主渠道失败
@@ -30,14 +34,25 @@
 | 变量名 | 说明 | 示例 |
 |---|---|---|
 | `SECRET_MASTER_KEY` | 主密钥：加密渠道密钥 + 签发后台会话令牌。必须配置，生成一个长随机串 | `openssl rand -hex 32` |
+| `CRON_TOKEN` | （推荐）定时请求校验令牌，和 SCF 侧保持一致。不配则 `/api/cron/check` 公网开放 | `openssl rand -hex 24` |
 
 > 管理密码在**首次打开后台时设置**，保存在 Blob 中（PBKDF2 哈希），无需 `ADMIN_TOKEN`。企业微信 / PushPlus 等渠道密钥在后台「推送渠道」里直接填写，保存时 AES-GCM 加密后写入 Blob，接口返回时脱敏、不回显。旧版 `ADMIN_TOKEN` 仍兼容，但不推荐使用。
 
 ### 2. 部署项目
 
-请使用 **Git 导入** 部署（仓库：`https://github.com/linbei945/fnos-monitor-deploy.git`）。只有 Git 导入会读取 `edgeone.json` 里的 `schedules`；本地直接上传会忽略该配置，导致定时任务不运行。`edgeone.json` 已配置每 5 分钟触发 `/api/cron/check`（时区 `Asia/Shanghai`）。
+请使用 **Git 导入** 部署（仓库：`https://github.com/linbei945/fnos-monitor-deploy.git`），构建配置保持默认。`edgeone.json` 现在**不含 `schedules`**——EdgeOne 免费版定时任务最小间隔为 1 天，配置短间隔会导致构建失败。定时改由下一步的腾讯云 SCF 承担。
 
 部署后首次运行会自动创建名为 `fnos-monitor` 的 Blob store，并写入 `config.example.json` 等价的默认配置，**默认是观察模式，只记录不推送**。
+
+### 3. 部署定时触发器（腾讯云 SCF，必做）
+
+EdgeOne 部署完成后，按 `scf-timer/部署说明.md` 创建一个 SCF 函数，每 5 分钟 POST `https://你的域名/api/cron/check`。要点：
+
+- 运行环境 Node.js 18+，入口 `index.main_handler`，代码用 `scf-timer/index.js`
+- 环境变量 `CHECK_URL` = `https://你的域名/api/cron/check`，`CRON_TOKEN` = 上面配的同一个值
+- 定时触发器七段式 cron：`0 */5 * * * * *`（每 5 分钟）
+
+不做这一步，监控不会自动运行。SCF 每月约 8640 次调用，完全在免费额度内。
 
 ## 二、可视化管理后台
 
@@ -50,7 +65,7 @@
 - **推送渠道**：可视化添加/编辑/删除渠道（企微机器人 / PushPlus / 自定义 Webhook），直接填写密钥（加密存入 Blob，不回显）或改用环境变量名，配置主备顺序；删除渠道时自动从所有设备解绑。
 - **系统设置**：一键切换观察/告警模式、修改告警参数、修改管理密码、向指定设备发送测试推送（实时显示每个渠道的送达结果）。
 
-后台是纯静态页面（`index.html` + `assets/` 位于项目根目录），不依赖构建工具，所有操作通过调用上述管理 API 完成，与直接 curl 调用等价。部署采用 Git 导入，push 后自动重新部署；`fnos-monitor-deploy.zip` 仅作备份，不能用于正式部署（会忽略定时任务）。具体见《部署操作手册.md》。
+后台是纯静态页面（`index.html` + `assets/` 位于项目根目录），不依赖构建工具，所有操作通过调用上述管理 API 完成，与直接 curl 调用等价。部署采用 Git 导入，push 后自动重新部署。具体见《部署操作手册.md》。
 
 ## 三、上线前标定流程（重要）
 
@@ -150,14 +165,14 @@ curl -X POST -H "X-Admin-Token: $TOKEN" -H "Content-Type: application/json" \
 npm test
 ```
 
-模拟原生 Blob store 与网络，覆盖 22 项测试：配置 CRUD、探针断言、状态机判定与幂等性、通知主备降级、定时任务端到端、密码与密钥加密。
+模拟原生 Blob store 与网络，覆盖 23 项测试：配置 CRUD、探针断言、状态机判定与幂等性、通知主备降级、定时任务端到端、CRON_TOKEN 鉴权、密码与密钥加密。
 
 ## 七、文件结构
 
 ```
 cloud-functions/
 ├── api/
-│   ├── cron/check.js        # 定时探测入口（GET/POST 均可手动触发）
+│   ├── cron/check.js        # 探测入口（SCF 每5分钟 POST 触发，CRON_TOKEN 鉴权）
 │   ├── admin/config.js      # 配置管理 API
 │   └── status.js            # 状态查询 API
 └── lib/
@@ -173,7 +188,11 @@ index.html                   # 可视化管理后台页面（站点根）
 assets/
 ├── style.css                # 后台样式
 └── app.js                   # 后台交互逻辑
-edgeone.json                 # 定时触发配置
+edgeone.json                 # Cloud Functions 配置（无 schedules，见下方说明）
+scf-timer/
+├── index.js                 # 腾讯云 SCF 定时触发器代码
+├── package.json             # SCF 运行时声明（CommonJS）
+└── 部署说明.md              # SCF 创建、cron、环境变量步骤
 package.json                 # 项目描述（含 @edgeone/pages-blob 依赖）
 config.example.json          # 配置结构参考
 test/local-test.mjs          # 本地自测
@@ -184,6 +203,8 @@ test/local-test.mjs          # 本地自测
 ## 八、已知限制
 
 - Blob 读取统一走强一致（`consistency: 'strong'`），状态机不会读到旧值；时间戳仍用 max 幂等合并，容忍定时任务偶发乱序执行。
+- **EdgeOne 免费版不支持短间隔定时**（最小 1 天）。`schedules` 已移除，必须部署 `scf-timer/` 的腾讯云 SCF 函数才能真正每 5 分钟触发；否则后台看门狗会显示停摆。
+- `/api/cron/check` 默认公网可达；配置 `CRON_TOKEN` 后仅接受带正确 token 的请求，防止被滥用。
 - Cloud Functions 运行在 Node.js 20，部署时建议选择「含中国大陆」的加速区域，降低对国内飞牛服务与通知渠道的探测误报。
 - 企微机器人限制 20 条/分钟、markdown 4096 字节，代码已做截断到 3800 字节。
 - 若飞牛平台自身故障（L1 失败），本轮冻结判定、不告警，避免误报；但此时也无法确认设备真实状态。

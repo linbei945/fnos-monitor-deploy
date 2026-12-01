@@ -8,10 +8,17 @@ import {
   initState, recordSuccess, recordFailure, decide, setAlerting, appendLog, pruneLogs,
 } from '../../lib/state.js';
 import { notifyDevice } from '../../lib/notify.js';
-import { json } from '../../lib/response.js';
+import { json, checkCron } from '../../lib/response.js';
 
 export async function onRequestPost(context) {
-  const { env } = context;
+  const { request, env } = context;
+
+  // 外部定时器鉴权：配置 CRON_TOKEN 后必须提供，防止端点被公网滥用
+  const cron = checkCron(request, env);
+  if (!cron.ok) {
+    return json({ ok: false, error: '未授权：cron token 无效' }, 401);
+  }
+
   const now = Date.now();
   let store;
   try {
