@@ -1,6 +1,8 @@
 # 飞牛 fnOS 主机在线监测（EdgeOne Makers）
 
-基于 EdgeOne Makers 的 Edge Functions + KV 实现：**云端每 5 分钟主动探测**，无需在 NAS 安装任何心跳脚本。支持多设备、自定义探针、自定义推送渠道及主备降级。
+基于 EdgeOne Makers 的 **Cloud Functions（Node.js）+ Blob 存储** 实现：**云端每 5 分钟主动探测**，无需在 NAS 安装任何心跳脚本。支持多设备、自定义探针、自定义推送渠道及主备降级。
+
+存储使用 Blob 的**强一致读取**，无需申请 KV、无需绑定命名空间——部署后首次请求会自动创建存储。
 
 ## 工作原理
 
@@ -16,44 +18,36 @@
 - **L1**：探测 `https://fnos.net/<FNID>`，飞牛平台自身故障时**冻结判定**，不算设备离线。
 - **L2**：探测 `https://<FNID>.fnos.net/`，确认设备 Web 入口可达。
 - **L3**：探测 `https://<FNID>.fnos.net/music/api/v1/sys/config`，断言 `code=0` 且 `serverGUID` 匹配，确认影视后端服务活着（这是实测下来最可靠的探针）。
-- **状态机**：只存时间戳（`lastOkAt` / `lastFailAt` / `lastAlertAt` / `lastRecoverAt`），用 `max` 幂等合并，规避 KV 最终一致导致的计数丢失。
+- **状态机**：只存时间戳（`lastOkAt` / `lastFailAt` / `lastAlertAt` / `lastRecoverAt`），用 `max` 幂等合并；读取统一走 Blob 强一致，既不丢计数也不会读到旧值。
 - **看门狗**：`sys_last_run` 记录定时任务最近执行时间，超过 15 分钟未更新视为监控自身停摆。
 
 ## 一、部署步骤
 
-### 1. 创建 KV 命名空间
+### 1. 配置环境变量
 
-1. 进入 EdgeOne 控制台 → 存储 → KV → 申请开通。
-2. 创建命名空间，名称随意（例如 `fnos-monitor`）。
-3. 在项目详情 → KV 存储 → 绑定命名空间，**变量名填写 `monitor_kv`**（代码默认值）。
-   - 若想用其他变量名，需同时设置环境变量 `KV_BINDING=你的变量名`。
-
-### 2. 配置环境变量
-
-在项目 → 环境变量中添加：
+在项目 → 环境变量中添加（Blob 存储无需申请、无需绑定，首次请求自动创建）：
 
 | 变量名 | 说明 | 示例 |
 |---|---|---|
 | `SECRET_MASTER_KEY` | 主密钥：加密渠道密钥 + 签发后台会话令牌。必须配置，生成一个长随机串 | `openssl rand -hex 32` |
-| `KV_BINDING` | （可选）KV 变量名，默认 `monitor_kv` | `monitor_kv` |
 
-> 管理密码在**首次打开后台时设置**，保存在 KV 中（PBKDF2 哈希），无需 `ADMIN_TOKEN`。企业微信 / PushPlus 等渠道密钥在后台「推送渠道」里直接填写，保存时 AES-GCM 加密后写入 KV，接口返回时脱敏、不回显。旧版 `ADMIN_TOKEN` 仍兼容，但不推荐使用。
+> 管理密码在**首次打开后台时设置**，保存在 Blob 中（PBKDF2 哈希），无需 `ADMIN_TOKEN`。企业微信 / PushPlus 等渠道密钥在后台「推送渠道」里直接填写，保存时 AES-GCM 加密后写入 Blob，接口返回时脱敏、不回显。旧版 `ADMIN_TOKEN` 仍兼容，但不推荐使用。
 
-### 3. 部署项目
+### 2. 部署项目
 
 请使用 **Git 导入** 部署（仓库：`https://github.com/linbei945/fnos-monitor-deploy.git`）。只有 Git 导入会读取 `edgeone.json` 里的 `schedules`；本地直接上传会忽略该配置，导致定时任务不运行。`edgeone.json` 已配置每 5 分钟触发 `/api/cron/check`（时区 `Asia/Shanghai`）。
 
-部署后首次运行会自动把 `config.example.json` 等价的默认配置写入 KV，**默认是观察模式，只记录不推送**。
+部署后首次运行会自动创建名为 `fnos-monitor` 的 Blob store，并写入 `config.example.json` 等价的默认配置，**默认是观察模式，只记录不推送**。
 
 ## 二、可视化管理后台
 
-部署后直接访问项目根路径（例如 `https://你的域名/`）即可打开可视化管理后台。**首次打开会要求设置管理密码**（至少 8 位），密码以 PBKDF2 哈希保存在 KV 中；以后用该密码登录，会话令牌保存在浏览器本地，无需重复输入。可在「系统设置 → 修改管理密码」中随时改密，改密后旧会话立即失效。
+部署后直接访问项目根路径（例如 `https://你的域名/`）即可打开可视化管理后台。**首次打开会要求设置管理密码**（至少 8 位），密码以 PBKDF2 哈希保存在 Blob 中；以后用该密码登录，会话令牌保存在浏览器本地，无需重复输入。可在「系统设置 → 修改管理密码」中随时改密，改密后旧会话立即失效。
 
 功能一览：
 
 - **概览**：设备总数/离线数/告警数统计、每台设备各探针的实时状态、看门狗健康度、按设备查看最近 10 条探测日志。
 - **设备管理**：可视化添加/编辑/删除设备，动态增减探针，图形化配置探针的期望状态码、正文关键词、JSON 字段断言；一键启用/禁用设备。
-- **推送渠道**：可视化添加/编辑/删除渠道（企微机器人 / PushPlus / 自定义 Webhook），直接填写密钥（加密存入 KV，不回显）或改用环境变量名，配置主备顺序；删除渠道时自动从所有设备解绑。
+- **推送渠道**：可视化添加/编辑/删除渠道（企微机器人 / PushPlus / 自定义 Webhook），直接填写密钥（加密存入 Blob，不回显）或改用环境变量名，配置主备顺序；删除渠道时自动从所有设备解绑。
 - **系统设置**：一键切换观察/告警模式、修改告警参数、修改管理密码、向指定设备发送测试推送（实时显示每个渠道的送达结果）。
 
 后台是纯静态页面（`index.html` + `assets/` 位于项目根目录），不依赖构建工具，所有操作通过调用上述管理 API 完成，与直接 curl 调用等价。部署采用 Git 导入，push 后自动重新部署；`fnos-monitor-deploy.zip` 仅作备份，不能用于正式部署（会忽略定时任务）。具体见《部署操作手册.md》。
@@ -156,21 +150,21 @@ curl -X POST -H "X-Admin-Token: $TOKEN" -H "Content-Type: application/json" \
 npm test
 ```
 
-模拟 KV 与网络，覆盖 16 项测试：配置 CRUD、探针断言、状态机判定与幂等性、通知主备降级、定时任务端到端。
+模拟原生 Blob store 与网络，覆盖 22 项测试：配置 CRUD、探针断言、状态机判定与幂等性、通知主备降级、定时任务端到端、密码与密钥加密。
 
 ## 七、文件结构
 
 ```
-edge-functions/
+cloud-functions/
 ├── api/
 │   ├── cron/check.js        # 定时探测入口（GET/POST 均可手动触发）
 │   ├── admin/config.js      # 配置管理 API
 │   └── status.js            # 状态查询 API
 └── lib/
+    ├── blob.js              # Blob 原生数据访问（set/get/list/delete，读取强制强一致）
     ├── response.js          # 响应工具
     ├── crypto.js            # AES-GCM 加密与 HMAC 会话签名
     ├── auth.js              # 后台密码、登录、改密与鉴权
-    ├── kv.js                # KV 适配与幂等合并
     ├── config.js            # 配置模型与校验
     ├── probe.js             # 探测与断言
     ├── state.js             # 状态机与日志
@@ -180,17 +174,16 @@ assets/
 ├── style.css                # 后台样式
 └── app.js                   # 后台交互逻辑
 edgeone.json                 # 定时触发配置
-package.json                 # 项目描述
+package.json                 # 项目描述（含 @edgeone/pages-blob 依赖）
 config.example.json          # 配置结构参考
 test/local-test.mjs          # 本地自测
 部署操作手册.md              # 详细部署步骤（以 Git 导入为主）
-.gitignore                   # 忽略本地部署包与临时文件
-fnos-monitor-deploy.zip      # 本地上传备用包（不支持定时任务，勿用于正式部署）
+.gitignore                   # 忽略 node_modules、部署包与临时文件
 ```
 
 ## 八、已知限制
 
-- EdgeOne KV 最终一致（最长 60 秒），已通过幂等时间戳合并规避；多节点并发执行时极少概率重复推送一次，不影响判定准确性。
-- Edge Functions 运行在边缘节点，部署时建议选择「含中国大陆」的加速区域，降低对国内飞牛服务与通知渠道的探测误报。
+- Blob 读取统一走强一致（`consistency: 'strong'`），状态机不会读到旧值；时间戳仍用 max 幂等合并，容忍定时任务偶发乱序执行。
+- Cloud Functions 运行在 Node.js 20，部署时建议选择「含中国大陆」的加速区域，降低对国内飞牛服务与通知渠道的探测误报。
 - 企微机器人限制 20 条/分钟、markdown 4096 字节，代码已做截断到 3800 字节。
 - 若飞牛平台自身故障（L1 失败），本轮冻结判定、不告警，避免误报；但此时也无法确认设备真实状态。

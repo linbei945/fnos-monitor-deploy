@@ -1,5 +1,5 @@
-// 配置读写与校验：多设备、多渠道，全部存放在 KV 的单个 JSON key 中
-import { getJson, putJson } from './kv.js';
+// 配置读写与校验：多设备、多渠道，全部存放在 Blob 的单个 JSON 对象中
+import { readJson, writeJson } from './blob.js';
 
 export const CONFIG_KEY = 'config_main';
 export const CONFIG_VERSION = 1;
@@ -69,27 +69,27 @@ export function defaultConfig() {
   };
 }
 
-export async function loadConfig(kv) {
-  const cfg = await getJson(kv, CONFIG_KEY);
+export async function loadConfig(store) {
+  const cfg = await readJson(store, CONFIG_KEY);
   if (!cfg || !Array.isArray(cfg.devices) || typeof cfg.channels !== 'object') {
     return null;
   }
   return cfg;
 }
 
-export async function ensureConfig(kv) {
-  let cfg = await loadConfig(kv);
+export async function ensureConfig(store) {
+  let cfg = await loadConfig(store);
   if (!cfg) {
     cfg = defaultConfig();
-    await saveConfig(kv, cfg);
+    await saveConfig(store, cfg);
   }
   return cfg;
 }
 
-export async function saveConfig(kv, cfg) {
+export async function saveConfig(store, cfg) {
   cfg.updatedAt = Date.now();
   cfg.version = CONFIG_VERSION;
-  await putJson(kv, CONFIG_KEY, cfg);
+  await writeJson(store, CONFIG_KEY, cfg);
   return cfg;
 }
 

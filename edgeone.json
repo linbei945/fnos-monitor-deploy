@@ -1,4 +1,9 @@
 {
+  "cloudFunctions": {
+    "nodejs": {
+      "maxDuration": 60
+    }
+  },
   "schedules": [
     {
       "name": "fnos-device-health-check",

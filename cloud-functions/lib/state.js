@@ -1,5 +1,5 @@
-// 状态机：只用「幂等时间戳」表达状态，不做 read-modify-write 计数器
-// 这样可以容忍 KV 最终一致（最长 60s）和乱序执行，不会丢状态或重复告警。
+// 状态机：只用「幂等时间戳」表达状态，不做 read-modify-write 计数器。
+// 所有读取走 Blob 强一致，时间戳用 max 合并，容忍乱序执行，不会丢状态或重复告警。
 //
 // 语义：
 //   lastOkAt   最近一次探测成功的时间
@@ -16,7 +16,7 @@
 //
 // 平台降级(L1 失败)或出口自检失败(L0 失败)时冻结判定，不推进失败时间。
 
-import { safeKey, getJson, putJson, mergeMax, setOnce } from './kv.js';
+import { safeKey, readJson, writeJson, mergeMax, setOnce, listKeys, remove } from './blob.js';
 
 export function stateKey(deviceId) {
   return `dev_${safeKey(deviceId)}_state`;
@@ -26,48 +26,48 @@ export function logKey(deviceId, ts) {
   return `log_${safeKey(deviceId)}_${String(ts).padStart(14, '0')}`;
 }
 
-export async function readState(kv, deviceId) {
-  return (await getJson(kv, stateKey(deviceId))) || {};
+export async function readState(store, deviceId) {
+  return (await readJson(store, stateKey(deviceId))) || {};
 }
 
 // 初始化设备状态基线
-export async function initState(kv, deviceId, now) {
+export async function initState(store, deviceId, now) {
   const key = stateKey(deviceId);
-  const firstSeen = await setOnce(kv, key, 'firstSeenAt', now);
-  const st = await getJson(kv, key);
+  const firstSeen = await setOnce(store, key, 'firstSeenAt', now);
+  const st = await readJson(store, key);
   if (!st.lastOkAt || st.lastOkAt === 0) {
     // 新设备不因首次探测失败立刻告警，以 firstSeen 作为基线
-    await mergeMax(kv, key, 'lastOkAt', firstSeen);
+    await mergeMax(store, key, 'lastOkAt', firstSeen);
   }
   return { key, firstSeen };
 }
 
-export async function recordSuccess(kv, deviceId, now) {
-  await mergeMax(kv, stateKey(deviceId), 'lastOkAt', now);
+export async function recordSuccess(store, deviceId, now) {
+  await mergeMax(store, stateKey(deviceId), 'lastOkAt', now);
 }
 
-export async function recordFailure(kv, deviceId, now) {
-  await mergeMax(kv, stateKey(deviceId), 'lastFailAt', now);
+export async function recordFailure(store, deviceId, now) {
+  await mergeMax(store, stateKey(deviceId), 'lastFailAt', now);
 }
 
-export async function setAlerting(kv, deviceId, value, now) {
+export async function setAlerting(store, deviceId, value, now) {
   const key = stateKey(deviceId);
-  const st = (await getJson(kv, key)) || {};
+  const st = (await readJson(store, key)) || {};
   st.alerting = !!value;
   if (value) {
     st.lastAlertAt = Math.max(Number(st.lastAlertAt) || 0, now);
   } else {
     st.lastRecoverAt = Math.max(Number(st.lastRecoverAt) || 0, now);
   }
-  await putJson(kv, key, st);
+  await writeJson(store, key, st);
 }
 
 // 本轮决策：返回 { action: 'none'|'alert'|'repeat'|'recover'|'frozen'|'skipped', reason }
-export async function decide(kv, deviceId, { now, settings, probeOk, platformDegraded, selfOk }) {
+export async function decide(store, deviceId, { now, settings, probeOk, platformDegraded, selfOk }) {
   if (!selfOk) return { action: 'skipped', reason: 'L0 出口自检失败，本轮结果作废' };
   if (platformDegraded) return { action: 'frozen', reason: 'L1 飞牛平台降级，冻结设备判定' };
 
-  const st = await readState(kv, deviceId);
+  const st = await readState(store, deviceId);
   const alertDelayMs = (Number(settings.alertDelayMin) || 10) * 60 * 1000;
   const repeatMs = (Number(settings.repeatMin) || 60) * 60 * 1000;
   const recoverConfirmMs = (Number(settings.recoverConfirmMin) || 0) * 60 * 1000;
@@ -100,24 +100,18 @@ export async function decide(kv, deviceId, { now, settings, probeOk, platformDeg
 }
 
 // 写日志（append-only key，避免覆盖冲突）
-export async function appendLog(kv, deviceId, entry) {
+export async function appendLog(store, deviceId, entry) {
   const key = logKey(deviceId, entry.at || Date.now());
-  await putJson(kv, key, entry);
+  await writeJson(store, key, entry);
   return key;
 }
 
-// 清理过期日志：保留最近 keep 条
-export async function pruneLogs(kv, deviceId, keep = 120) {
+// 清理过期日志：Blob list 默认聚合全部分页，一次取回，仅保留最近 keep 条
+export async function pruneLogs(store, deviceId, keep = 120) {
   const prefix = `log_${safeKey(deviceId)}_`;
-  let cursor;
-  const all = [];
-  do {
-    const res = await kv.list({ prefix, limit: 256, cursor });
-    all.push(...res.keys.map((k) => k.key));
-    cursor = res.cursor;
-  } while (cursor && all.length < 1000);
+  const all = await listKeys(store, prefix);
   if (all.length > keep) {
-    const stale = all.sort().slice(0, all.length - keep);
-    for (const k of stale) await kv.delete(k);
+    const stale = all.slice(0, all.length - keep);
+    for (const k of stale) await remove(store, k);
   }
 }
